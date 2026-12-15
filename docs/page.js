@@ -16,7 +16,7 @@ import { firmwareZip, versionLine } from './fwzip.js';
 
 const UNITS = {
 	'op-xy': { name: 'OP-XY', boot: 'com', ferret: 'https://bagofwaffles.github.io/ferret/op-xy/', disk: 'OP-XY',
-		tfw: ['https://teenage.engineering/_software/op-xy/opxy_content_snaps_1_0_0.tfw', 'Download the .tfw'] },
+		tfw: ['https://teenage.engineering/_software/op-xy/opxy_content_miikesnow_1_0_0.tfw', 'Download the .tfw'] },
 	'op-1-field': { name: 'OP-1 Field', boot: 'com', ferret: 'https://bagofwaffles.github.io/ferret/op-1f/', disk: 'OP-1',
 		tfw: ['https://teenage.engineering/_software/op-1/field/op1_field_firmware_1_7_3+1.tfw', 'Download the .tfw'],
 		more: ['https://teenage.engineering/downloads/op-1/field', 'pick another from Teenage Engineering’s downloads'] },
