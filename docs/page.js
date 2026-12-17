@@ -534,11 +534,10 @@ function choice(kind, title, text, onclick) {
 // Both choices, live once a unit is found. Before that they show what the page does, locked, with
 // the status above them saying what unlocks them.
 function choices(unit, pick) {
-	const the = unit ? 'the ' + UNITS[unit].name : 'the unit';
 	return h('div.choices',
-		choice('install', 'Install waffle-boot', 'Restarts ' + the + ' into its upload screen, then shows the two ' +
-			'files to copy onto it.', pick && pick('install')),
-		choice('dev', 'Manage Dev Mode', 'Turns developer mode on or off from ' + the + '’s boot menu.',
+		choice('install', 'Install waffle-boot', 'A developer focused bootloader replacement, you don’t need this.',
+			pick && pick('install')),
+		choice('dev', 'Manage Dev Mode', 'Enable or disable developer mode in the boot menu.',
 			pick && pick('dev')));
 }
 
@@ -593,7 +592,6 @@ function render() {
 				h('li', 'Wait until it says ', h('b', 'firmware written ok!'), ', then press ', h('kbd', '2'), '.'),
 				h('li', 'Press ', h('kbd', '6. reset'), '.'))));
 	} else if (landing) {
-		out.push(h('h1', 'Install waffle-boot or manage dev mode'));
 		if (phase === 'nomidi')
 			out.push(h('div.do.bad', h('p', state.note || 'This browser cannot reach the unit over MIDI.'),
 				h('p', 'Web MIDI needs Chrome or Edge on a computer, over https or on localhost.')));
@@ -635,10 +633,12 @@ function render() {
 	$('panel').replaceChildren(...out.filter(Boolean));
 	if (state.focus || held) {
 		const head = $('panel').querySelector('h1');
-		head.tabIndex = -1;
-		head.focus({ preventScroll: !state.focus });
-		if (state.focus)
-			head.scrollIntoView({ block: 'nearest' });
+		if (head) {
+			head.tabIndex = -1;
+			head.focus({ preventScroll: !state.focus });
+			if (state.focus)
+				head.scrollIntoView({ block: 'nearest' });
+		}
 		state.focus = false;
 	}
 }

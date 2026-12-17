@@ -181,17 +181,18 @@ button.go, button.alt, button.choice { transition: box-shadow .1s ease-out, back
 
 /* ---- what to do with the unit: two keys, syrup and chocolate ---- */
 
-.choices { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin: 26px 0 8px; }
+.choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: 1fr; gap: 30px 20px; margin: 26px 0 8px; }
 button.choice {
 	--face: var(--plate);
 	--press: var(--rule);
 	--text: var(--ink);
 	--sub: var(--mid);
 	display: grid;
-	grid-template-rows: auto auto 1fr;
+	grid-template-columns: 1fr auto;
+	grid-template-areas: "name glyph" "what what";
 	align-content: start;
-	gap: 6px;
-	min-height: 184px;
+	align-items: center;
+	gap: 6px 14px;
 	padding: 20px 22px 22px;
 	border: var(--outline);
 	border-radius: var(--r-lg);
@@ -205,19 +206,19 @@ button.choice.install { --face: var(--syrup); --press: var(--syrup-dark); --text
 button.choice.dev { --face: var(--cocoa); --press: var(--cocoa-dark); --text: var(--cream); --sub: #e8d2b4; }
 button.choice:active { background: var(--press); }
 button.choice:focus-visible { outline: 3px dashed var(--crust); outline-offset: 6px; }
+button.choice .glyph { grid-area: glyph; }
 button.choice .glyph svg {
 	display: block;
-	margin-bottom: 14px;
 	fill: none;
 	stroke: currentColor;
 	stroke-width: 2.6;
 	stroke-linecap: round;
 	stroke-linejoin: round;
 }
-button.choice .name { font: 700 26px/1.1 var(--sans); letter-spacing: -.01em; }
-button.choice .what { font-size: 15px; line-height: 1.45; color: var(--sub); max-width: 34ch; }
+button.choice .name { grid-area: name; font: 700 26px/1.1 var(--sans); letter-spacing: -.01em; }
+button.choice .what { grid-area: what; font-size: 15px; line-height: 1.45; color: var(--sub); }
 /* Before a unit is found the keys are shown locked: plain batter in a dashed outline, not pressable. */
-button.choice:disabled { --face: var(--plate); --text: var(--mid); --sub: var(--mid); border: 2.5px dashed #c4a46c; opacity: 1; cursor: default; }
+button.choice:disabled { --face: var(--plate); --text: var(--mid); --sub: var(--mid); border: 2.5px dashed #c4a46c; opacity: .5; cursor: default; }
 button.choice:disabled:active { background: var(--face); }
 
 /* Start over sits below the steps, past a rule, so it does not read as one of them. */
@@ -237,7 +238,7 @@ footer p { margin: 0 0 4px; }
 }
 @media (max-width: 560px) {
 	.choices { grid-template-columns: 1fr; }
-	button.choice { min-height: 0; }
+	button.choice { grid-column: auto; }
 }
 @media (prefers-reduced-motion: reduce) {
 	.status .dot { animation: none; }
