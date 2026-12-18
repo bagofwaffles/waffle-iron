@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { crc32, firmwareZip, versionLine } from '../docs/fwzip.js';
+import { crc32, firmwareZip, versionLine, zip } from '../docs/fwzip.js';
 
 const READ = `
 import json, sys, zipfile
@@ -47,4 +47,19 @@ test('firmware.zip opens in Python with the packager\'s three entries', async ()
 test('an image the unit would not take is refused', async () => {
 	await assert.rejects(firmwareZip(new Uint8Array(9486), '0.0.1+0@461cf86d'));
 	await assert.rejects(firmwareZip(new Uint8Array(4096), '0.0.1+0@461cf86d'));
+});
+
+test('a zip of folders and of names past ASCII opens in Python as it was made', async () => {
+	const enc = new TextEncoder();
+	const bytes = await zip([['samples/', new Uint8Array(0)], ['samples/caf\u00e9.txt', enc.encode('one')],
+		['top.txt', enc.encode('two')]]);
+	const dir = mkdtempSync(join(tmpdir(), 'fwzip-'));
+	try {
+		writeFileSync(join(dir, 'files.zip'), bytes);
+		const got = JSON.parse(execFileSync('python3', ['-I', '-B', '-c', READ, join(dir, 'files.zip')]));
+		assert.deepEqual(got.map((e) => [e[0], e[5], e[6]]), [['samples/', 0, ''],
+			['samples/caf\u00e9.txt', 3, Buffer.from('one').toString('hex')], ['top.txt', 3, Buffer.from('two').toString('hex')]]);
+	} finally {
+		rmSync(dir, { recursive: true });
+	}
 });

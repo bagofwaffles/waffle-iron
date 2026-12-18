@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // The page asks for MIDI on its own and watches for the unit's port. With a unit found, the user
-// chooses to install waffle-boot or to set developer mode. Installing restarts the unit into the
+// chooses to install waffle-boot, to set developer mode, or to browse the unit's files over MTP. Installing restarts the unit into the
 // bootloader's upload screen as a USB disk, and the page makes the firmware.zip to copy there.
 // Developer mode is written from the boot menu, which the page restarts the unit into before and
 // after. What the page sends and hears is logged in the browser's console; the serial number is
@@ -9,7 +9,13 @@
 // in for a unit without touching real MIDI.
 
 import { parseCarrier, fsnRequest, devRequest, rebootToBootMenu, rebootToUpload, CMD, DEVICE } from './devmode.js';
-import { Mtp, putFile, openUnit, sha256Hex, mtpDate } from './mtp.js';
+import { Mtp, putFile, openUnit, findMtpInterface, sha256Hex, mtpDate } from './mtp.js';
+import { Session, PREPARE } from './browse.js';
+import { Explorer } from './explorer.js';
+import { makeAiff } from './audio.js';
+import { h, link } from './dom.js';
+import { allowed } from './support.js';
+import { TE_SYSEX_GREET, decodeTeGreetReply, unitDetailsFromGreet } from './greet.js';
 import { FakeUnit } from './mtpfake.js';
 import { INSTALLER, RELEASES, latestRelease, commitOf, publishedCopy, identify } from './release.js';
 import { firmwareZip, versionLine } from './fwzip.js';
@@ -42,32 +48,6 @@ const bytesText = (b) => Array.from(b, (x) => (x >= 0x20 && x < 0x7F ? String.fr
 
 const $ = (id) => document.getElementById(id);
 
-// h('p.note', 'text', node, { attr }): an element with classes, attributes and children.
-function h(spec, ...kids) {
-	const [tag, ...cls] = spec.split('.');
-	const e = document.createElement(tag || 'div');
-	if (cls.length)
-		e.className = cls.join(' ');
-	for (const k of kids.flat()) {
-		if (k === null || k === undefined || k === false)
-			continue;
-		if (typeof k === 'object' && !(k instanceof Node)) {
-			for (const [a, v] of Object.entries(k)) {
-				if (a.startsWith('on'))
-					e.addEventListener(a.slice(2), v);
-				else if (v === true)
-					e.setAttribute(a, '');
-				else if (v !== false && v !== null && v !== undefined)
-					e.setAttribute(a, v);
-			}
-		} else {
-			e.append(k);
-		}
-	}
-	return e;
-}
-const link = (href, text) => h('a', { href, target: '_blank', rel: 'noopener' }, text);
-
 // The log goes to the browser's own console.
 function log(text) {
 	console.log(new Date().toTimeString().slice(0, 8) + '  ' + text);
@@ -82,13 +62,18 @@ function unitDrawing(unit) {
 
 // ---- stand-in states, for localhost ----
 
+const demoDetails = (product, productLabel, version, hwRev) => ({
+	product, productLabel, osVersion: version, mode: 'normal', hwRev,
+});
 const DEMOS = {
 	none: { phase: 'no-unit' },
-	present: { phase: 'present', unit: 'op-xy' },
-	field: { phase: 'present', unit: 'op-1-field' },
+	present: { phase: 'present', unit: 'op-xy', details: demoDetails('OP-XY', 'OP-XY', '1.2.6', '0') },
+	field: { phase: 'present', unit: 'op-1-field',
+		details: demoDetails('OP-1', 'OP-1 Field', '1.7.6', '0') },
 	boot: { phase: 'boot', unit: 'op-xy' },
 	'field-boot': { phase: 'boot', unit: 'op-1-field' },
 	nomidi: { phase: 'nomidi' },
+	files: { phase: 'present', unit: 'op-xy', mode: 'files' },
 };
 const demo = ['localhost', '127.0.0.1'].includes(location.hostname) &&
 	DEMOS[new URLSearchParams(location.search).get('demo')];
@@ -96,7 +81,10 @@ const demo = ['localhost', '127.0.0.1'].includes(location.hostname) &&
 // ---- MIDI: find the unit, see whether it is in the boot menu, restart it ----
 
 const state = { phase: 'init', unit: null, busy: false, note: '', step: 1, focus: false,
-	mode: null,          // what the user chose to do with the unit: 'install' or 'dev'
+	mode: null,          // what the user chose to do with the unit: 'install' or 'files'
+	details: null,       // the unit's greet details: product, OS, mode, hw_rev
+	flip: false,         // the developer mode key is turned over, showing on and off
+	files: { stage: 'idle' },   // the file explorer: { stage, session, explorer, text, asked, notChosen }
 	release: null,       // the latest release, once GitHub has answered
 	own: false,          // firmware.zip is made from the user's own .ldr, not the release
 	zip: {},             // firmware.zip for the upload disk: { url, size, version, text }
@@ -112,21 +100,37 @@ function goStep(n) {
 let midi = null;         // the MIDIAccess
 let scanning = 0;        // guards overlapping scans
 const pending = [];      // waiters for a reply of a given command id
+const GREET_REPLY = 'greet';
+
+function resolvePending(id, value) {
+	for (let i = pending.length - 1; i >= 0; i--)
+		if (pending[i].id === id) {
+			pending[i].resolve(value);
+			pending.splice(i, 1);
+		}
+}
 
 // Every matching input routes here: log it, and wake any waiter for that reply.
 function onMidi(m) {
 	if (m.data[0] !== 0xF0)
 		return;
+	const greet = decodeTeGreetReply(m.data);
+	if (greet) {
+		log('MIDI in: unit details (serial not shown).');
+		resolvePending(GREET_REPLY, greet);
+		return;
+	}
+	// A reply from the unit's OS can carry its serial number, so only its size is logged.
+	if (m.data[5] === 0x40) {
+		log('MIDI in: a reply from the unit’s OS, ' + m.data.length + ' bytes, not shown.');
+		return;
+	}
 	const p = parseCarrier(m.data);
 	log('MIDI in: ' + (p && p.id === CMD.FSN_REPLY ? 'the serial number, not shown' : bytesHex(m.data)) +
 		(p ? '  (id ' + hex(p.id, 2) + ', ' + p.payload.length + ' bytes)' : ''));
 	if (!p)
 		return;
-	for (let i = pending.length - 1; i >= 0; i--)
-		if (pending[i].id === p.id) {
-			pending[i].resolve(p);
-			pending.splice(i, 1);
-		}
+	resolvePending(p.id, p);
 }
 function expect(id, ms) {
 	return new Promise((resolve) => {
@@ -175,7 +179,7 @@ async function startMidi() {
 	scan();
 }
 
-// Look for the unit's port; if it is there, ask whether it is in the boot menu.
+// Look for the unit's port; if it is there, ask whether it is in the boot menu and read its details.
 async function scan() {
 	if (demo || state.busy)
 		return;
@@ -187,23 +191,45 @@ async function scan() {
 
 	if (!ins.length || !outs.length) {
 		state.phase = 'no-unit';
-		if (state.step === 1)
-			state.unit = null;              // later steps keep it: the upload disk has no MIDI port
+		state.details = null;
+		if (state.step === 1 && state.mode !== 'files')
+			state.unit = null;              // the rest keep it: the upload disk and MTP have no MIDI port
 		render();
 		return;
 	}
-	state.unit = unitOf(ins.concat(outs).map((p) => p.name).join(' ')) || state.unit;
-	// A serial-number read is answered only once the unit is in the boot menu (held mode).
+	const named = unitOf(ins.concat(outs).map((p) => p.name).join(' ')) || state.unit;
+	if (named !== state.unit)
+		state.details = null;
+	state.unit = named;
+	// The greet gives the unit's product, OS and mode; the serial read is answered only in the
+	// boot menu (held mode). Neither is logged with the serial number.
+	send(outs, TE_SYSEX_GREET, 'detect unit and OS version');
 	send(outs, fsnRequest(0, devByte()), 'read serial number');
-	const got = await expect(CMD.FSN_REPLY, 1500);
+	const [greet, got] = await Promise.all([
+		expect(GREET_REPLY, 1500),
+		expect(CMD.FSN_REPLY, 1500),
+	]);
 	if (run !== scanning)
 		return;                                   // a newer scan took over
+	if (greet) {
+		const details = unitDetailsFromGreet(greet);
+		state.details = details;
+		if (greet.fields.product === 'OP-XY')
+			state.unit = 'op-xy';
+		else if (greet.fields.product === 'OP-1')
+			state.unit = 'op-1-field';
+		log('Detected ' + details.productLabel + ' OS ' + (details.osVersion || 'unknown') +
+			(details.mode ? ', mode ' + details.mode : '') +
+			(details.hwRev ? ', hw rev ' + details.hwRev : '') + '.');
+	}
 	if (got && got.payload.length === 16) {
 		state.phase = 'boot';
 		log('The unit is in the boot menu (serial number read, 16 bytes, not shown).');
 	} else {
 		state.phase = 'present';
 	}
+	if (state.mode === 'files')
+		askForFiles();                      // the unit came up in its OS while the page waited for it
 	render();
 }
 
@@ -503,11 +529,129 @@ function stepCopy(name) {
 	return out;
 }
 
+
+// ---- the file explorer: the unit's volume over MTP ----
+
+// What the stand-in unit holds: sounds to play, text to read, and bytes that are neither.
+function demoTree() {
+	const tone = (hz, secs, channels = 1) => makeAiff(channels, 44100, Array.from({ length: Math.floor(44100 * secs) * channels },
+		(_, k) => Math.sin(2 * Math.PI * hz * Math.floor(k / channels) / 44100) * Math.exp(-4 * k / channels / 44100 / secs) * 0.9));
+	const text = (t) => new TextEncoder().encode(t);
+	const noise = (n) => Uint8Array.from({ length: n }, (_, k) => (k * 2654435761) >>> 24);
+	return { projects: { 'first light': { 'project.xy': noise(48213), 'notes.txt': text('tempo 92\nkey: d minor\n') },
+		'late bus': { 'project.xy': noise(51020) } },
+		samples: { drums: { 'kick.aif': tone(55, 0.5), 'snare.aif': tone(180, 0.3), 'hat.aif': tone(6000, 0.12) },
+			'field notes.aif': tone(220, 2.5, 2) },
+		presets: {}, 'cover.svg': text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 40"><rect width="80" height="40" ' +
+			'fill="#ffc93f"/><circle cx="40" cy="20" r="12" fill="#a14a0d"/></svg>\n'),
+		'settings.json': text(JSON.stringify({ brightness: 7, metronome: false, swing: 54 }, null, 2) + '\n') };
+}
+
+const problem = (e) => (e && e.message ? e.message : String(e));
+
+// The unit's OS opens file transfer when asked over MIDI. The boot menu is sent the same message,
+// to see whether it takes it; its own keys open file transfer if it does not.
+function askForFiles() {
+	const run = state.files;
+	if (demo || !midi || run.stage !== 'waiting' || run.asked || !['present', 'boot'].includes(state.phase))
+		return;
+	log('Asking for MTP file transfer while the unit is in ' + (state.phase === 'boot' ? 'the boot menu' : 'its OS') + '.');
+	const { outs } = unitPorts();
+	if (!outs.length)
+		return;
+	send(outs, PREPARE, 'open MTP file transfer');
+	run.asked = true;
+}
+
+// Bring up file transfer and wait for the unit to come back on USB as an MTP device. One the
+// browser already has leave to use is opened by itself; a new one waits for the user to pick it.
+async function connectFiles() {
+	const run = state.files = { stage: 'waiting', boot: state.phase === 'boot' };
+	if (demo && !run.boot)
+		return openFiles();
+	askForFiles();
+	render();
+	for (; !demo && state.files === run; await wait(500))
+		if ((await navigator.usb.getDevices()).some((d) => findMtpInterface(d)))
+			return openFiles();
+}
+
+async function openFiles(every = false) {
+	if (state.files.stage === 'opening')
+		return;
+	const run = state.files = { stage: 'opening' };
+	render();
+	let unit = null;
+	try {
+		unit = demo ? new FakeUnit({ tree: demoTree(), delay: 15 }) :
+			await openUnit(navigator.usb, (t) => log('USB: ' + t), every);
+		const session = new Session(unit);
+		await session.open();
+		log('MTP: ' + session.info.manufacturer + ' ' + session.info.model + ', version ' + session.info.version +
+			', ' + session.space.free + ' bytes free of ' + session.space.total + '.');
+		if (state.files !== run)
+			return session.close();                 // the user left meanwhile
+		const explorer = new Explorer(session, { name: state.unit ? UNITS[state.unit].name : session.info.model,
+			log, onClose: startOver });      // disconnecting leads back to the first screen
+		state.files = { stage: 'open', session, explorer };
+	} catch (e) {
+		log('MTP: ' + problem(e));
+		if (unit)
+			await unit.close();
+		if (state.files === run)
+			state.files = { stage: 'failed', text: problem(e), notChosen: !!(e && e.notChosen) };
+	}
+	render();
+}
+
+// End the session, which has the unit leave file transfer.
+async function closeFiles() {
+	const { session, explorer } = state.files;
+	state.files = { stage: 'idle' };
+	if (explorer)
+		await explorer.close();
+	if (session)
+		await session.close().catch(() => {});
+}
+
+function filesView(name) {
+	const f = state.files;
+	if (f.stage === 'open')
+		return [f.explorer.el];
+	const out = [h('h1', 'Browse files')];
+	if (!navigator.usb && !demo)
+		return out.concat(h('div.do.bad', h('p', 'This browser has no WebUSB. Use Chrome or Edge on a computer.')));
+
+	if (f.stage === 'idle')
+		out.push(h('p.lead', 'The page asks ' + name + ' to open MTP file transfer, then shows what is on it: ' +
+				'look through its folders, preview and download files, upload new ones, make folders and remove things.'),
+			h('div.actions', h('button.go.amber', { onclick: connectFiles }, 'Connect')));
+	else if (f.stage === 'waiting')
+		out.push(h('p.status', h('span.dot', { 'aria-hidden': 'true' }), f.asked ?
+				'Asked ' + name + ' to open MTP file transfer.' : 'Waiting for ' + name + ' to show MTP file transfer.'),
+			f.boot ? h('div.do', h('h2', 'If the unit’s screen does not change'), h('p', name + ' is in its boot menu, ' +
+					'which may not take that message. Its own keys open file transfer: press ', h('kbd', '3. dev menu'),
+					', then ', h('kbd', '2. mtp file transfer (mac)'), '.')) :
+				f.asked ? null : h('p.lead', 'Plug it in over USB and turn it on, or put it on its MTP file transfer screen.'),
+			h('p.lead', 'When its screen shows file transfer, choose it in the browser’s list.'),
+			h('div.actions', h('button.go.amber', { onclick: () => openFiles() }, 'Choose the unit')));
+	else if (f.stage === 'opening')
+		out.push(h('p.status', h('span.dot', { 'aria-hidden': 'true' }), 'Reading the unit’s volume.'));
+	else if (f.stage === 'failed')
+		out.push(h('div.do.bad', h('h2', 'Not connected'), h('p', f.text)),
+			h('div.actions',
+				f.notChosen ? h('button.go.amber', { onclick: () => openFiles() }, 'Choose the unit') :
+					h('button.go.amber', { onclick: connectFiles }, 'Try again'),
+				f.notChosen ? h('button.text', { onclick: () => openFiles(true) }, 'Show every USB device') : null));
+	return out;
+}
+
 // Back to the first screen, as if the page had just been opened: nothing chosen, nothing made.
-function startOver() {
+async function startOver() {
+	await closeFiles();
 	if (state.zip.url)
 		URL.revokeObjectURL(state.zip.url);
-	Object.assign(state, { step: 1, mode: null, note: '', own: false, zip: {}, inst: {}, copy: {},
+	Object.assign(state, { step: 1, mode: null, flip: false, note: '', own: false, zip: {}, inst: {}, copy: {},
 		focus: true });
 	render();
 	scan();
@@ -515,13 +659,16 @@ function startOver() {
 
 // ---- rendering ----
 
-// The two things to do with a unit, drawn as keys: a line glyph, a name, and what it does.
+// The things to do with a unit, drawn as keys: a line glyph, a name, and what it does.
 const GLYPH = {
 	// A chip with an arrow going into it: writing the bootloader onto the unit.
 	install: '<rect x="7" y="7" width="18" height="18" rx="3"/><path d="M12.5 3v4M19.5 3v4M12.5 25v4M19.5 25v4' +
 		'M3 12.5h4M3 19.5h4M25 12.5h4M25 19.5h4"/><path d="M16 10.5v10M12 16.5l4 4 4-4"/>',
 	// Code brackets: the unit's developer features.
 	dev: '<path d="M10.5 9 3.5 16l7 7M21.5 9l7 7-7 7M18.5 6l-5 20"/>',
+	// A folder: the files on the unit.
+	files: '<path d="M4 9.5A2.5 2.5 0 0 1 6.5 7h6l3 3.5h10A2.5 2.5 0 0 1 28 13v10.5a2.5 2.5 0 0 1-2.5 2.5h-19' +
+		'A2.5 2.5 0 0 1 4 23.5z"/>',
 };
 function choice(kind, title, text, onclick) {
 	const glyph = h('span.glyph');
@@ -531,32 +678,89 @@ function choice(kind, title, text, onclick) {
 		h('span.name', { id: 'choice-' + kind }, title), h('span.what', { id: 'choice-' + kind + '-what' }, text));
 }
 
-// Both choices, live once a unit is found. Before that they show what the page does, locked, with
-// the status above them saying what unlocks them.
-function choices(unit, pick) {
+// Whether the unit's running OS takes a job, and what its key says when it does not. In the boot
+// menu the OS is not running, so nothing is held back there.
+const worksOn = (job) => state.phase !== 'present' || !state.details ||
+	allowed(state.unit, job, state.details.osVersion);
+const notOn = () => 'Not available on OS ' + state.details.osVersion + '.';
+
+// Developer mode is two presses, so its key does it in place: pressed, it turns over to show on
+// and off, and turns back when one is picked.
+function devKey(found) {
+	const front = choice('dev', 'Manage Dev Mode', worksOn('dev') ? 'Enable or disable developer mode in the boot menu.' :
+		notOn(), found && worksOn('dev') && !state.busy ? () => turn(true) : null);
+	const set = (on) => async () => {
+		turn(false);
+		await wait(matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 420);
+		setDev(on);
+	};
+	const back = h('div.back', h('span.name', 'Developer mode'),
+		h('button.text', { type: 'button', onclick: () => turn(false) }, 'Back'),
+		h('div.pair', h('button.go.amber', { type: 'button', onclick: set(true), disabled: state.busy }, 'Enable'),
+			h('button.go', { type: 'button', onclick: set(false), disabled: state.busy }, 'Disable')));
+	const key = h('div.flip', { onkeydown: (e) => {
+		if (e.key === 'Escape' && state.flip)
+			turn(false);
+	} }, h('div.faces', front, back));
+	// The face turned away takes no presses and no focus.
+	function turn(over, focus = true) {
+		state.flip = over;
+		key.classList.toggle('over', over);
+		front.inert = over;
+		back.inert = !over;
+		if (focus)
+			(over ? back.querySelector('button.go') : front).focus({ preventScroll: true });
+	}
+	turn(found && worksOn('dev') && state.flip, false);
+	return key;
+}
+
+// The choices, live once a unit is found over MIDI. Before that they show what the page does,
+// locked, with the status above them saying what unlocks them.
+function choices(found) {
+	const pick = (mode) => () => {
+		state.mode = mode;
+		state.note = '';
+		state.focus = true;
+		render();
+		if (mode === 'files')
+			connectFiles();                 // file transfer is brought up without another press
+	};
 	return h('div.choices',
-		choice('install', 'Install waffle-boot', 'A developer focused bootloader replacement, you don’t need this.',
-			pick && pick('install')),
-		choice('dev', 'Manage Dev Mode', 'Enable or disable developer mode in the boot menu.',
-			pick && pick('dev')));
+		choice('files', 'Browse files', 'Look through the unit’s files: preview, download, upload and remove.',
+			found ? pick('files') : null),
+		devKey(found),
+		choice('install', 'Install waffle-boot', worksOn('install') ?
+			'A developer focused bootloader replacement, you don’t need this.' : notOn(),
+			found && worksOn('install') ? pick('install') : null));
 }
 
 function render() {
 	const { phase, unit } = state;
+	// The explorer takes the page's width, and is left as it stands: a redraw would stop its preview.
+	const exploring = state.mode === 'files' && state.files.stage === 'open';
+	document.body.classList.toggle('exploring', exploring);
+	if (exploring && $('panel').contains(state.files.explorer.el))
+		return;
+	// Both units stay drawn; with one found, the other fades back.
 	const box = $('device');
-	if (unit && (phase !== 'no-unit' || state.step > 1)) {
-		box.className = 'device';
-		box.replaceChildren(unitDrawing(unit));
-	} else {
-		box.className = 'device two';
-		box.replaceChildren(...Object.keys(UNITS).map((u) => unitDrawing(u)));
-	}
+	if (!box.children.length && art.svg['op-xy'])
+		box.replaceChildren(...Object.keys(UNITS).map((u) => {
+			const drawing = unitDrawing(u);
+			drawing.dataset.unit = u;
+			return drawing;
+		}));
+	const shown = unit && (phase !== 'no-unit' || state.step > 1 || state.mode === 'files') ? unit : null;
+	for (const drawing of box.children)
+		drawing.classList.toggle('away', !!shown && drawing.dataset.unit !== shown);
 	const name = unit ? UNITS[unit].name : 'your unit';
 	const found = state.step === 1 && (phase === 'present' || phase === 'boot');
 	const out = [state.step > 1 || (found && state.mode === 'install') ? h('p.tag', 'Step ' + state.step) : null];
 	const landing = state.step === 1 && !found;
 
-	if (state.step === 2) {
+	if (state.mode === 'files') {
+		out.push(...filesView(name));
+	} else if (state.step === 2) {
 		const u = UNITS[unit || 'op-xy'];
 		out.push(h('h1', 'Copy two files to the disk'),
 			h('p.lead', 'A disk named ', h('b', u.disk), ' appears. Copy both files onto it.'),
@@ -596,29 +800,21 @@ function render() {
 			out.push(h('div.do.bad', h('p', state.note || 'This browser cannot reach the unit over MIDI.'),
 				h('p', 'Web MIDI needs Chrome or Edge on a computer, over https or on localhost.')));
 		else
-			out.push(h('p.status', h('span.dot', { 'aria-hidden': 'true' }), phase === 'init' ?
+			// The same heading and line as with a unit found, so that nothing moves when one arrives.
+			out.push(h('h1', 'Connect your device'), h('p.status', h('span.dot', { 'aria-hidden': 'true' }), phase === 'init' ?
 				'Allow MIDI when the browser asks, so the page can look for your unit.' :
 				'Plug in your OP-XY or OP-1 Field over USB and turn it on.'));
-		out.push(choices(null, null));
+		out.push(choices(false));
 	} else if (phase === 'present' || phase === 'boot') {
-		const choose = (mode) => () => {
-			state.mode = mode;
-			state.note = '';
-			state.focus = true;
-			render();
-		};
 		if (state.mode === 'install')
 			out.push(h('h1', 'Install waffle-boot'),
 				h('div.actions', h('button.go.amber', { onclick: () => restart('disk'), disabled: state.busy },
 					'Restart to the Upload Menu')));
-		else if (state.mode === 'dev')
-			out.push(h('h1', 'Manage Dev Mode'),
-				h('p.lead', 'The unit restarts into its boot menu.'),
-				h('div.actions', h('button.go.amber', { onclick: () => setDev(true), disabled: state.busy }, 'Enable'),
-					h('button.go', { onclick: () => setDev(false), disabled: state.busy }, 'Disable')));
 		else
-			out.push(h('h1', 'This is an ' + name), h('p.status.on', h('span.dot', { 'aria-hidden': 'true' }),
-				'Found over USB. Choose what to do.'), choices(unit, choose));
+			out.push(h('h1', 'This is an ' + name, state.details && state.details.osVersion ?
+				h('small', 'OS ' + state.details.osVersion) : null), h('p.status.on', h('span.dot', { 'aria-hidden': 'true' }),
+				'Found over USB. Choose what to do.'),
+				choices(true));
 	}
 
 	if (state.note && phase !== 'nomidi')
@@ -627,7 +823,7 @@ function render() {
 	// Away from the first screen, one way back to it, set apart below the steps.
 	if (state.step > 1 || state.mode)
 		out.push(h('div.restart', h('button.alt', { onclick: startOver,
-			disabled: !!state.busy || !!state.copy.busy }, 'Start over')));
+			disabled: !!state.busy || !!state.copy.busy }, 'Back to Main')));
 	// A step's heading takes the focus when the step opens, and keeps it through redraws.
 	const held = document.activeElement && document.activeElement === $('panel').querySelector('h1');
 	$('panel').replaceChildren(...out.filter(Boolean));
@@ -645,6 +841,13 @@ function render() {
 
 async function start() {
 	document.body.append(pick);
+	// The title leads back to the first screen, ending whatever is open on the way.
+	for (const id of ['home', 'logo'])
+		$(id).addEventListener('click', (e) => {
+			e.preventDefault();
+			if (!state.busy && !state.copy.busy)
+				startOver();
+		});
 	log('Page loaded. Web MIDI ' + (navigator.requestMIDIAccess ? 'yes' : 'NO') + ', secure page ' +
 		(window.isSecureContext ? 'yes' : 'NO') + (demo ? ', a stand-in unit (?demo)' : '') + '.');
 	log(navigator.userAgent);
@@ -652,10 +855,22 @@ async function start() {
 	const text = (n) => fetch(new URL('devices/' + n, import.meta.url)).then((x) => x.text());
 	[art.svg['op-xy'], art.svg['op-1-field']] = await Promise.all([text('op-xy.svg'), text('op-1-field.svg')]);
 
+	if (navigator.usb)
+		navigator.usb.addEventListener('disconnect', (e) => {
+			const { session } = state.files;
+			if (!session || session.t.dev !== e.device)
+				return;
+			log('USB: the unit left.');
+			state.files = { stage: 'failed', text: 'The unit left USB, so file transfer has ended.' };
+			render();
+		});
+
 	if (demo) {
 		Object.assign(state, demo);
 		log('Demo: standing in as "' + new URLSearchParams(location.search).get('demo') + '".');
 		render();
+		if (state.mode === 'files')
+			connectFiles();
 		return;
 	}
 	render();

@@ -5,24 +5,31 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Waffle Iron</title>
-<meta name="description" content="Install waffle-boot on an OP-XY or an OP-1 Field, or turn its developer mode on or off.">
+<meta name="description" content="Install waffle-boot on an OP-XY or an OP-1 Field, turn its developer mode on or off, or browse, download and upload its files.">
 <link rel="icon" href="logo.svg">
 <link rel="stylesheet" href="page.css">
 </head>
 <body>
 
-<header class="band">
+<header class="top">
   <div class="wrap">
-    <div class="sticker">
-      <img src="logo.svg" alt="" width="64" height="64">
-      <div>
-        <span class="name">Waffle Iron</span>
-        <p class="blurb">Tools for the OP-XY and OP-1 Field for the <a href="https://github.com/bagofwaffles?tab=repositories" target="_blank" rel="noopener">bag of waffles</a> projects.</p>
-      </div>
+    <img src="logo.svg" alt="" width="68" height="68" id="logo">
+    <div class="title">
+      <a class="name" id="home" href="./" title="Back to the first screen">Waffle Iron</a>
+      <p class="blurb">Tools for the OP-XY and OP-1 Field</p>
     </div>
-    <div class="device" id="device"></div>
+    <nav class="links">
+      <a href="https://github.com/bagofwaffles?tab=repositories" target="_blank" rel="noopener">Bag of Waffles</a>
+      <a href="https://github.com/bagofwaffles/waffle-iron" target="_blank" rel="noopener">Source</a>
+    </nav>
   </div>
 </header>
+
+<div class="band">
+  <div class="wrap">
+    <div class="device" id="device"></div>
+  </div>
+</div>
 
 <main>
   <section class="stage" aria-live="polite">

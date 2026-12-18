@@ -10,7 +10,7 @@
 // - a container's length is not trusted: a data phase ends at a short packet or at its length;
 // - a data container left from an earlier transaction is dropped;
 // - a successful GetObject proves nothing: the bytes are compared;
-// - a folder is never deleted, and nothing is changed on a read-only store.
+// - the copy never deletes a folder, and changes nothing on a read-only store.
 //
 // Mtp talks to a transport with write(bytes), read(size, ms) and mps, so the same code runs over
 // WebUSB (UsbTransport) and over the stand-in unit in mtpfake.js that the tests use.
@@ -136,13 +136,16 @@ function parseObject(handle, data) {
 	return { handle, format, size, parent, name, modified: r.string(), folder: format === FORMAT_FOLDER };
 }
 
-// The ObjectInfo dataset of a file to send.
-export function objectInfoDataset(storage, name, size, modified) {
+// The ObjectInfo dataset of a file to send, or of a folder to make. parent is a folder's handle,
+// or 0 for the top.
+export function objectInfoDataset(storage, name, size, modified, folder = false, parent = 0) {
 	const head = new Uint8Array(52);
 	const v = new DataView(head.buffer);
 	v.setUint32(0, storage, true);
-	v.setUint16(4, FORMAT_UNDEFINED, true);
+	v.setUint16(4, folder ? FORMAT_FOLDER : FORMAT_UNDEFINED, true);
 	v.setUint32(8, size, true);
+	v.setUint32(38, parent, true);
+	v.setUint16(42, folder ? 1 : 0, true);      // AssociationType: a plain folder
 	return concat([head, mtpString(name), mtpString(modified), mtpString(modified), mtpString('')]);
 }
 
@@ -287,18 +290,25 @@ export class Mtp {
 		return { access: r.num(2), total: r.num(8), free: r.num(8) };
 	}
 
-	async listRoot(storage) {
-		const r = new Reader(await this.readOp('GetObjectHandles', OP.HANDLES, [storage, 0, ROOT]));
-		const out = [];
-		for (let n = r.num(4); n > 0; n--) {
+	// The objects in a folder, or at the top for ROOT. onStep(done, total) is called per object read.
+	async list(storage, parent, onStep = null) {
+		const r = new Reader(await this.readOp('GetObjectHandles', OP.HANDLES, [storage, 0, parent]));
+		const out = [], total = r.num(4);
+		for (let k = 0; k < total; k++) {
 			const h = r.num(4);
 			out.push(parseObject(h, await this.readOp('GetObjectInfo', OP.OBJECT_INFO, [h])));
+			if (onStep)
+				onStep(k + 1, total);
 		}
 		return out;
 	}
 
-	async getObject(handle) {
-		this.what = 'check';
+	listRoot(storage) {
+		return this.list(storage, ROOT);
+	}
+
+	async getObject(handle, what = 'check') {
+		this.what = what;
 		try {
 			return await this.readOp('GetObject', OP.GET_OBJECT, [handle]);
 		} finally {
@@ -306,20 +316,35 @@ export class Mtp {
 		}
 	}
 
-	async sendFile(storage, name, content, modified) {
-		const info = objectInfoDataset(storage, name, content.length, modified);
+	// SendObjectInfo into a folder, or the top for ROOT. Resolves the new object's handle.
+	async sendInfo(storage, parent, name, size, modified, folder = false) {
+		const info = objectInfoDataset(storage, name, size, modified, folder, parent === ROOT ? 0 : parent);
 		// MTP 1.1's root; a responder that reads it as a handle gets 0, the other form.
-		let r = await this.transaction(OP.SEND_INFO, [storage, ROOT], info);
-		if (r.code === INVALID_HANDLE || r.code === INVALID_PARENT)
+		let r = await this.transaction(OP.SEND_INFO, [storage, parent], info);
+		if (parent === ROOT && (r.code === INVALID_HANDLE || r.code === INVALID_PARENT))
 			r = await this.transaction(OP.SEND_INFO, [storage, 0], info);
 		if (r.code !== OK)
 			throw new Failure('SendObjectInfo answered ' + responseName(r.code));
+		return r.params[2];
+	}
+
+	async sendFile(storage, name, content, modified, parent = ROOT) {
+		await this.sendInfo(storage, parent, name, content.length, modified);
 		this.what = 'upload';
 		try {
 			await this.checked('SendObject', OP.SEND, [], content);
 		} finally {
 			this.what = '';
 		}
+	}
+
+	// A folder is its ObjectInfo alone: no object follows.
+	makeFolder(storage, parent, name, modified) {
+		return this.sendInfo(storage, parent, name, 0, modified, true);
+	}
+
+	async deleteObject(handle) {
+		await this.checked('DeleteObject', OP.DELETE, [handle, 0]);
 	}
 }
 

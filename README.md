@@ -14,10 +14,15 @@ Waffle Iron is an independent project, not affiliated with or endorsed by Teenag
 
 ## What the page does
 
+- **Browse files.** The page asks the unit to open MTP file transfer and shows what is on it over USB,
+  like a file explorer: its folders as a tree, the files in a folder, and a preview of the one chosen, with
+  sounds to play and pictures and text to read. Files and folders can be downloaded (a folder, or several
+  things at once, as a zip), uploaded by button or by dropping them on a folder, copied and moved between
+  folders, and removed, and folders can be made. A right click has the same.
+- **Manage Dev Mode.** The page restarts the unit into its boot menu and turns developer mode on or off.
 - **Install waffle-boot.** The page restarts the unit into its upload screen as a USB disk and makes the
   `firmware.zip` to copy onto it, with the latest waffle-boot installer inside. You can give it your own
   `.ldr` instead, for a development build.
-- **Manage Dev Mode.** The page restarts the unit into its boot menu and turns developer mode on or off.
 
 The page keeps no copy of the installer. It reads the latest release from
 [waffle-boot's own site](https://bagofwaffles.github.io/waffle-boot/), because a browser cannot download a
