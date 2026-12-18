@@ -5,11 +5,6 @@ Tools for the Teenage Engineering OP-XY and OP-1 Field for the
 
 **Use it here: https://bagofwaffles.github.io/waffle-iron/**
 
-> [!WARNING]
-> waffle-boot is under development. Read its
-> [README](https://github.com/bagofwaffles/waffle-boot#readme) and
-> [How to Recover](https://github.com/bagofwaffles/waffle-boot/wiki/How-to-Recover) before you install it.
-
 Waffle Iron is an independent project, not affiliated with or endorsed by Teenage Engineering.
 
 ## What the page does
@@ -29,6 +24,11 @@ The page keeps no copy of the installer. It reads the latest release from
 GitHub release file directly, and uses it only when its SHA-256 is the one the GitHub release lists. The
 unit's serial number is never shown or logged. What the page sends and hears is logged in the browser's
 console.
+
+> [!WARNING]
+> waffle-boot is under development. Read its
+> [README](https://github.com/bagofwaffles/waffle-boot#readme) and
+> [How to Recover](https://github.com/bagofwaffles/waffle-boot/wiki/How-to-Recover) before you install it.
 
 ## License
 
