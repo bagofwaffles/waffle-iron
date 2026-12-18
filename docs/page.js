@@ -38,6 +38,10 @@ function unitOf(name) {
 // The device byte the unit in hand answers to; an unnamed one is tried as an OP-XY.
 const devByte = () => DEVICE[state.unit] || DEVICE['op-xy'];
 const isUnit = (p) => /op.?xy|op.?1|teenage/i.test(p.name + ' ' + (p.manufacturer || ''));
+// The USB product IDs a unit presents in MTP mode.
+const MTP_PIDS = { 0x0021: 'op-xy', 0x0102: 'op-1-field' };
+const usbUnit = (d) => MTP_PIDS[d.productId] ||
+	unitOf((d.productName || '') + ' ' + (d.manufacturerName || ''));
 
 const hex = (n, w) => (n === undefined || n === null ? '?'.repeat(w) : n.toString(16).padStart(w, '0'));
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -74,6 +78,7 @@ const DEMOS = {
 	'field-boot': { phase: 'boot', unit: 'op-1-field' },
 	nomidi: { phase: 'nomidi' },
 	files: { phase: 'present', unit: 'op-xy', mode: 'files' },
+	mtp: { phase: 'no-unit', mtp: 'op-xy' },
 };
 const demo = ['localhost', '127.0.0.1'].includes(location.hostname) &&
 	DEMOS[new URLSearchParams(location.search).get('demo')];
@@ -83,6 +88,7 @@ const demo = ['localhost', '127.0.0.1'].includes(location.hostname) &&
 const state = { phase: 'init', unit: null, busy: false, note: '', step: 1, focus: false,
 	mode: null,          // what the user chose to do with the unit: 'install' or 'files'
 	details: null,       // the unit's greet details: product, OS, mode, hw_rev
+	mtp: null,           // a USB/MTP device the browser already lets the page see, and its unit
 	flip: false,         // the developer mode key is turned over, showing on and off
 	files: { stage: 'idle' },   // the file explorer: { stage, session, explorer, text, asked, notChosen }
 	release: null,       // the latest release, once GitHub has answered
@@ -155,6 +161,25 @@ function send(outs, bytes, what, secret = false) {
 		p.send(Array.from(bytes));
 }
 
+// Look for a unit already presenting an MTP interface over USB. WebUSB only lists devices the
+// browser already lets the page use; the Browse files key still asks for one when none is listed.
+async function scanUsb() {
+	if (demo || !navigator.usb)
+		return;
+	let found = null;
+	try {
+		const device = (await navigator.usb.getDevices()).find((d) => findMtpInterface(d));
+		if (device)
+			found = usbUnit(device) || 'unit';
+	} catch {
+		// Permission or the USB list may not be ready yet; keep the last state.
+	}
+	if (found !== state.mtp) {
+		state.mtp = found;
+		render();
+	}
+}
+
 async function startMidi() {
 	if (!navigator.requestMIDIAccess) {
 		state.phase = 'nomidi';
@@ -195,6 +220,7 @@ async function scan() {
 		if (state.step === 1 && state.mode !== 'files')
 			state.unit = null;              // the rest keep it: the upload disk and MTP have no MIDI port
 		render();
+		scanUsb();
 		return;
 	}
 	const named = unitOf(ins.concat(outs).map((p) => p.name).join(' ')) || state.unit;
@@ -231,6 +257,7 @@ async function scan() {
 	if (state.mode === 'files')
 		askForFiles();                      // the unit came up in its OS while the page waited for it
 	render();
+	scanUsb();
 }
 
 // The restarts the page can ask for over the unit's USB MIDI port: [what the log calls it, the message].
@@ -715,8 +742,7 @@ function devKey(found) {
 	return key;
 }
 
-// The choices, live once a unit is found over MIDI. Before that they show what the page does,
-// locked, with the status above them saying what unlocks them.
+// The choices. Browsing files needs only USB; the other jobs wait for a unit over MIDI.
 function choices(found) {
 	const pick = (mode) => () => {
 		state.mode = mode;
@@ -728,7 +754,7 @@ function choices(found) {
 	};
 	return h('div.choices',
 		choice('files', 'Browse files', 'Look through the unit’s files: preview, download, upload and remove.',
-			found ? pick('files') : null),
+			pick('files')),
 		devKey(found),
 		choice('install', 'Install waffle-boot', worksOn('install') ?
 			'A developer focused bootloader replacement, you don’t need this.' : notOn(),
@@ -750,13 +776,17 @@ function render() {
 			drawing.dataset.unit = u;
 			return drawing;
 		}));
-	const shown = unit && (phase !== 'no-unit' || state.step > 1 || state.mode === 'files') ? unit : null;
+	const mtpUnit = state.mtp && state.mtp !== 'unit' ? state.mtp : null;
+	const present = unit || mtpUnit;
+	const shown = present && (phase !== 'no-unit' || state.step > 1 || state.mode === 'files' || !!state.mtp) ?
+		present : null;
 	for (const drawing of box.children)
 		drawing.classList.toggle('away', !!shown && drawing.dataset.unit !== shown);
-	const name = unit ? UNITS[unit].name : 'your unit';
+	const name = unit ? UNITS[unit].name : mtpUnit ? UNITS[mtpUnit].name : 'your unit';
 	const found = state.step === 1 && (phase === 'present' || phase === 'boot');
+	const mtp = state.step === 1 && !found && !!state.mtp;
 	const out = [state.step > 1 || (found && state.mode === 'install') ? h('p.tag', 'Step ' + state.step) : null];
-	const landing = state.step === 1 && !found;
+	const landing = state.step === 1 && !found && !mtp;
 
 	if (state.mode === 'files') {
 		out.push(...filesView(name));
@@ -805,6 +835,11 @@ function render() {
 				'Allow MIDI when the browser asks, so the page can look for your unit.' :
 				'Plug in your OP-XY or OP-1 Field over USB and turn it on.'));
 		out.push(choices(false));
+	} else if (mtp) {
+		out.push(h('h1', mtpUnit ? 'This is an ' + UNITS[mtpUnit].name : 'Unit in MTP mode'),
+			h('p.status.on', h('span.dot', { 'aria-hidden': 'true' }),
+				'Found in MTP mode. Choose what to do.'),
+			choices(false));
 	} else if (phase === 'present' || phase === 'boot') {
 		if (state.mode === 'install')
 			out.push(h('h1', 'Install waffle-boot'),
@@ -855,15 +890,18 @@ async function start() {
 	const text = (n) => fetch(new URL('devices/' + n, import.meta.url)).then((x) => x.text());
 	[art.svg['op-xy'], art.svg['op-1-field']] = await Promise.all([text('op-xy.svg'), text('op-1-field.svg')]);
 
-	if (navigator.usb)
+	if (navigator.usb) {
+		navigator.usb.addEventListener('connect', () => scanUsb());
 		navigator.usb.addEventListener('disconnect', (e) => {
 			const { session } = state.files;
-			if (!session || session.t.dev !== e.device)
-				return;
-			log('USB: the unit left.');
-			state.files = { stage: 'failed', text: 'The unit left USB, so file transfer has ended.' };
-			render();
+			if (session && session.t.dev === e.device) {
+				log('USB: the unit left.');
+				state.files = { stage: 'failed', text: 'The unit left USB, so file transfer has ended.' };
+				render();
+			}
+			scanUsb();
 		});
+	}
 
 	if (demo) {
 		Object.assign(state, demo);
@@ -874,6 +912,7 @@ async function start() {
 		return;
 	}
 	render();
+	scanUsb();
 	startMidi();
 }
 
