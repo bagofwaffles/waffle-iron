@@ -368,7 +368,7 @@ footer p { margin: 0 0 4px; }
 	.panel h1 { font-size: 32px; }
 }
 @media (max-width: 560px) {
-	.top .blurb, .top .links a:first-child { display: none; }
+	.top .blurb { display: none; }
 	.choices { grid-template-columns: 1fr; }
 	button.choice { grid-column: auto; }
 }
