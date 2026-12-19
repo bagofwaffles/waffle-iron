@@ -576,6 +576,25 @@ function demoTree() {
 
 const problem = (e) => (e && e.message ? e.message : String(e));
 
+// Windows needs the WinUSB driver on the unit's USB/MTP interface for WebUSB to see and open it.
+const onWindows = /Windows/i.test(navigator.userAgent || '');
+function windowsUsbHelp(name) {
+	if (!onWindows)
+		return null;
+	return h('div.do', h('h2', 'On Windows: install the WinUSB driver'),
+		h('p', 'Windows does not give WebUSB access to the unit’s USB/MTP device until it has the WinUSB driver. ' +
+			'If the unit does not appear in the browser’s USB list, or the page cannot open it, install the driver ' +
+			'with ', link('https://zadig.akeo.ie', 'Zadig'), ':'),
+		h('ol',
+			h('li', 'Quit any file explorer or other app using the unit, then open Zadig and choose ',
+				h('b', 'Options → List All Devices'), '.'),
+			h('li', 'Pick the ', h('b', name), ' device from the list, set the target driver to ', h('b', 'WinUSB'),
+				', and click ', h('b', 'Replace Driver'), ' (or ', h('b', 'Install Driver'), ').'),
+			h('li', 'Reconnect the unit, reload this page, and try again.')),
+		h('p.note', 'Do this only for the unit’s USB/MTP device. Windows may list it by its unit name or a ' +
+			'generic MTP name.'));
+}
+
 // The unit's OS opens file transfer when asked over MIDI. The boot menu is sent the same message,
 // to see whether it takes it; its own keys open file transfer if it does not.
 function askForFiles() {
@@ -664,12 +683,14 @@ function filesView(name) {
 			h('div.actions', h('button.go.amber', { onclick: () => openFiles() }, 'Choose the unit')));
 	else if (f.stage === 'opening')
 		out.push(h('p.status', h('span.dot', { 'aria-hidden': 'true' }), 'Reading the unit’s volume.'));
-	else if (f.stage === 'failed')
+	else if (f.stage === 'failed') {
 		out.push(h('div.do.bad', h('h2', 'Not connected'), h('p', f.text)),
 			h('div.actions',
 				f.notChosen ? h('button.go.amber', { onclick: () => openFiles() }, 'Choose the unit') :
 					h('button.go.amber', { onclick: connectFiles }, 'Try again'),
-				f.notChosen ? h('button.text', { onclick: () => openFiles(true) }, 'Show every USB device') : null));
+				f.notChosen ? h('button.text', { onclick: () => openFiles(true) }, 'Show every USB device') : null),
+			windowsUsbHelp(name));
+	}
 	return out;
 }
 
